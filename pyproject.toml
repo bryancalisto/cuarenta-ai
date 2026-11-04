@@ -12,6 +12,7 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "torch>=2.11.0",
     "tqdm>=4.67.3",
+    "typesafe-sdk>=0.7.5",
     "wandb>=0.30.0",
 ]
 
