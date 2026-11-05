@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "imitation>=1.0.1",
+    "litellm>=1.106.6",
     "matplotlib>=3.10.8",
     "numpy>=2.4.4",
     "onnxscript>=0.7.0",
