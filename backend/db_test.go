@@ -22,7 +22,9 @@ func TestValidateWsTicket(t *testing.T) {
 		userId := "mockId"
 		ticket := db.CreateWsTicket(userId)
 		// db.tickets[ticket.Code] = ticket
-		clockMock.Add(2 * time.Second) // still within the 3 seconds window. Ticket should be valid
+		// Well inside the window. It is a minute, not a few seconds, because a reconnect on a
+		// slow network must not fail on a ticket that expired while the socket was opening.
+		clockMock.Add(2 * time.Second)
 
 		// act
 		receivedTicket, valid := db.ValidateWsTicket(ticket.Code)
@@ -62,7 +64,7 @@ func TestValidateWsTicket(t *testing.T) {
 		db := NewMemDatabase(context.Background(), clockMock)
 		userId := "mockId"
 		ticket := db.CreateWsTicket(userId)
-		clockMock.Add(3001 * time.Millisecond) // past the 3 seconds window. Ticket should be rejected
+		clockMock.Add(61 * time.Second) // past the window. Ticket should be rejected
 
 		// act
 		receivedTicket, valid := db.ValidateWsTicket(ticket.Code)

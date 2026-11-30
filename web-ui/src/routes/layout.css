@@ -129,6 +129,77 @@
 	outline: none;
 }
 
+/* Connection health. A red dot with a word, in the same pill shape as the two controls beside
+   it, and only rendered while the socket is not usable — so it never becomes furniture the eye
+   learns to ignore. */
+.connection-status {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	min-height: 2.4rem;
+	padding: 0.35rem 0.85rem;
+	border-radius: 999px;
+	border: 1px solid rgba(248, 113, 113, 0.45);
+	background-color: rgba(127, 29, 29, 0.35);
+	color: #fecaca;
+	font-size: 0.8rem;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+}
+
+.status-dot {
+	width: 0.6rem;
+	height: 0.6rem;
+	border-radius: 999px;
+	background-color: #f87171;
+	box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.7);
+	animation: status-pulse 1.8s ease-out infinite;
+	flex: none;
+}
+
+@keyframes status-pulse {
+	0% {
+		box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.65);
+	}
+	70% {
+		box-shadow: 0 0 0 0.45rem rgba(248, 113, 113, 0);
+	}
+	100% {
+		box-shadow: 0 0 0 0 rgba(248, 113, 113, 0);
+	}
+}
+
+/* Respect a player who asked the system for less motion: keep the colour, drop the pulse. */
+@media (prefers-reduced-motion: reduce) {
+	.status-dot {
+		animation: none;
+	}
+}
+
+/* "Copy code": the game code is the one string a player has to pass on verbally or by text, so
+   it gets a control right beside it instead of a select-and-hope. */
+.copy-button {
+	display: inline-flex;
+	align-items: center;
+	min-height: 2.2rem;
+	padding: 0.3rem 0.8rem;
+	border-radius: 999px;
+	border: 1px solid var(--card-border);
+	background-color: rgba(9, 18, 33, 0.85);
+	color: var(--text-main);
+	font-size: 0.78rem;
+	font-weight: 600;
+	cursor: pointer;
+	transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.copy-button:hover,
+.copy-button:focus-visible {
+	border-color: rgba(245, 158, 11, 0.6);
+	background-color: rgba(15, 23, 42, 0.95);
+	outline: none;
+}
+
 /* The arrow leans into the direction it will take you. */
 .back-button:hover svg,
 .back-button:focus-visible svg {

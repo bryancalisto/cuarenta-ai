@@ -440,7 +440,12 @@ func (db *MemDatabase) CancelGame(gameId string, requesterId string) (models.Gam
 }
 
 func (db *MemDatabase) CreateWsTicket(userId string) models.WsTicket {
-	const secondsToLive = 3
+	// Long enough to survive a slow handshake, short enough that a leaked URL is not a
+	// credential. The client asks for a FRESH ticket on every reconnect attempt, so this window
+	// only has to cover "fetch ticket, open the socket" — which on a mobile network can take
+	// seconds, and an expired ticket fails the upgrade with a bare 401 the browser reports as a
+	// generic connection failure.
+	const secondsToLive = 60
 	code := getUid()
 	expiresAt := db.clock.Now().UTC().Add(time.Second * secondsToLive)
 	ticket := models.WsTicket{Code: code, ExpiresAtUTC: expiresAt, UserId: userId}

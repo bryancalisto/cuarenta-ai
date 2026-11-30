@@ -15,9 +15,9 @@
 		type AuthResponse,
 		type Game,
 		type HumanPlayer,
-		type PublicUser,
-		type WsMessage
+		type PublicUser
 	} from '$lib/api';
+	import { GameSocket, type SocketStatus } from '$lib/game-socket';
 	import GameBoard from '$lib/GameBoard.svelte';
 	import { LOCALES, initLocale, locale, setLocale, t, type Locale } from '$lib/i18n.svelte';
 
@@ -41,9 +41,9 @@
 	let authError = $state('');
 	let token = $state<string | null>(null);
 	let currentUser = $state<PublicUser | null>(null);
-	let socket = $state<WebSocket | null>(null);
-	let socketStatus = $state<'offline' | 'connecting' | 'open' | 'closed'>('offline');
+	let socketStatus = $state<SocketStatus>('idle');
 	let socketError = $state('');
+	let copiedCode = $state(false);
 	let pendingGameId = $state('');
 	let activeGame = $state<Game | null>(null);
 	let createSpot = $state(1);
@@ -100,79 +100,55 @@
 		mainMessage = message;
 	}
 
+	// One reconnecting socket for the whole screen. `GameSocket` owns the retry loop, the
+	// heartbeat and the resubscribe; this component only reacts to what it delivers.
+	const gameSocket = new GameSocket({
+		getTicket: () => getWebsocketTicket(token ?? ''),
+		createSocket: openGameSocket,
+		onStatus: (status) => {
+			socketStatus = status;
+		},
+		onSnapshot: (game) => {
+			if (game.status === 'canceled') {
+				gameSocket.stop();
+				activeGame = null;
+				pendingGameId = '';
+				screen = 'menu';
+				setNotice(t('Game was canceled'));
+				persistSession();
+				return;
+			}
+			activeGame = game;
+			if (game.status === 'running' || (game.status === 'finished' && screen !== 'lobby')) {
+				screen = 'game';
+				mainMessage = '';
+			} else {
+				screen = 'lobby';
+				mainMessage = t('Connected to game {id}', { id: game.id });
+			}
+			pendingGameId = game.id;
+			socketError = '';
+			persistSession();
+		},
+		onError: (message) => {
+			socketError = message;
+			mainMessage = message;
+		}
+	});
+
 	function closeSocket() {
-		socket?.close();
-		socket = null;
-		socketStatus = 'offline';
+		gameSocket.stop();
 	}
 
-	async function subscribeToGame(gameId: string) {
+	function connectSocket(gameId = pendingGameId) {
+		if (!token) return;
+		gameSocket.start(gameId);
+	}
+
+	function subscribeToGame(gameId: string) {
 		pendingGameId = gameId;
 		if (!token) return;
-
-		if (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) {
-			await openSocket();
-			return;
-		}
-
-		if (socket.readyState === WebSocket.OPEN) {
-			socket.send(JSON.stringify({ type: 'game.subscribe', payload: { gameId } }));
-		}
-	}
-
-	async function openSocket() {
-		if (!token) return;
-
-		closeSocket();
-		socketStatus = 'connecting';
-		
-		const ticket = await getWebsocketTicket(token);
-		const ws = openGameSocket(ticket);
-		socket = ws;
-
-		ws.onopen = () => {
-			socketStatus = 'open';
-			if (pendingGameId) {
-				ws.send(JSON.stringify({ type: 'game.subscribe', payload: { gameId: pendingGameId } }));
-			}
-		};
-
-		ws.onmessage = (event) => {
-			const payload = safeJsonParse<WsMessage>(event.data);
-			if (!payload) return;
-
-			if (payload.type === 'game.snapshot') {
-				if (payload.game.status === 'canceled') {
-					closeSocket();
-					activeGame = null;
-					pendingGameId = '';
-					screen = 'menu';
-					setNotice(t('Game was canceled'));
-					persistSession();
-					return;
-				}
-				activeGame = payload.game;
-				if (payload.game.status === 'running' || (payload.game.status === 'finished' && screen !== 'lobby')) {
-					screen = 'game';
-					mainMessage = '';
-				} else {
-					screen = 'lobby';
-					mainMessage = t('Connected to game {id}', { id: payload.game.id });
-				}
-				pendingGameId = payload.game.id;
-				socketError = '';
-				persistSession();
-			}
-
-			if (payload.type === 'error') {
-				socketError = payload.error.message;
-				mainMessage = payload.error.message;
-			}
-		};
-
-		ws.onclose = () => {
-			socketStatus = 'closed';
-		};
+		gameSocket.start(gameId);
 	}
 
 	function loadStoredSession() {
@@ -195,7 +171,7 @@
 			void restoreGame(session.gameId);
 		}
 
-		openSocket();
+		connectSocket(session.gameId ?? '');
 	}
 
 	async function restoreGame(gameId: string) {
@@ -249,7 +225,7 @@
 			screen = 'menu';
 			setNotice(t(authTab === 'signin' ? 'Signed in' : 'Account created'));
 			persistSession();
-			openSocket();
+			connectSocket(pendingGameId);
 			await loadMyGames();
 			if (pendingGameId) {
 				await subscribeToGame(pendingGameId);
@@ -449,16 +425,43 @@
 	}
 
 	function sendGameAction(cardIndex: number, captureIndices?: number[]) {
-		if (!socket || socket.readyState !== WebSocket.OPEN) return;
 		lastCardPlayed = cardIndex;
-		socket.send(JSON.stringify({
+		const sent = gameSocket.send({
 			type: 'game.action',
 			payload: {
 				gameId: activeGame?.id,
 				cardIndex: cardIndex,
 				captureIndices: captureIndices || []
 			}
-		}));
+		});
+		if (!sent) {
+			// The socket is reconnecting: say so instead of silently dropping the move.
+			mainMessage = t('Disconnected');
+		}
+	}
+
+	async function copyGameCode() {
+		const code = activeGame?.id;
+		if (!code) return;
+		try {
+			await navigator.clipboard.writeText(code);
+		} catch {
+			// Older browsers / non-secure origins: a hidden textarea still copies, and the game
+			// code is the one string people actually need to copy here.
+			const area = document.createElement('textarea');
+			area.value = code;
+			area.setAttribute('readonly', '');
+			area.style.position = 'fixed';
+			area.style.opacity = '0';
+			document.body.appendChild(area);
+			area.select();
+			document.execCommand('copy');
+			document.body.removeChild(area);
+		}
+		copiedCode = true;
+		setTimeout(() => {
+			copiedCode = false;
+		}, 2000);
 	}
 
 	function sendCaptureSelection(captureIndices: number[]) {
@@ -588,7 +591,7 @@
 	});
 
 	onDestroy(() => {
-		closeSocket();
+		gameSocket.stop();
 	});
 </script>
 
@@ -615,6 +618,14 @@
 				<!-- Top-right cluster: back, then the language picker. The picker keeps the corner,
 				     the back button sits beside it, and on a phone the two wrap rather than squeeze. -->
 				<div class="header-actions">
+					<!-- Connection health: only ever shown when the socket is NOT healthy, so its
+					     presence is the message. Announced politely for screen readers. -->
+					{#if socketStatus === 'reconnecting'}
+						<div class="connection-status" role="status" aria-live="polite">
+							<span class="status-dot" aria-hidden="true"></span>
+							<span>{t('Disconnected')}</span>
+						</div>
+					{/if}
 					{#if canGoBack}
 						<button class="back-button" onclick={goBack} aria-label={backLabel} title={backLabel}>
 							<!-- Arrow drawn inline: one glyph is not worth an icon dependency, and it
@@ -1044,7 +1055,12 @@
 							<div class="flex flex-wrap items-center justify-between gap-3">
 								<div>
 									<div class="text-sm text-slate-400">{t('Game code')}</div>
-									<div class="mt-1 text-4xl font-semibold tracking-[0.45em] text-white">{activeGame.id}</div>
+									<div class="mt-1 flex flex-wrap items-center gap-3">
+										<div class="text-4xl font-semibold tracking-[0.45em] text-white">{activeGame.id}</div>
+										<button type="button" class="copy-button" onclick={copyGameCode}>
+											{copiedCode ? t('Copied!') : t('Copy code')}
+										</button>
+									</div>
 								</div>
 								<div class="text-sm text-slate-400">
 									{t('Created by {who}', { who: activeGame.createdBy === currentUser?.id ? t('you') : activeGame.createdBy })}

@@ -124,6 +124,9 @@ const ES: Record<string, string> = {
 	// ---- join -------------------------------------------------------------------
 	'Enter the game 4-character code': 'Introduce el código de 4 caracteres',
 	'Game code': 'Código de partida',
+	'Copy code': 'Copiar código',
+	'Copied!': '¡Copiado!',
+	'Disconnected': 'Desconectado',
 	'Lobby preview': 'Vista previa de la sala',
 	'Human Players: {count}/4': 'Jugadores humanos: {count}/4',
 	'Entering...': 'Entrando…',

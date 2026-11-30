@@ -133,16 +133,43 @@ func (h *wsHub) broadcast(game models.Game) {
 	}
 
 	for _, client := range clients {
-		_ = client.send(message)
+		if err := client.send(message); err != nil {
+			// A client that cannot be written to is gone; drop it now instead of keeping a
+			// dead entry that would fail on every later broadcast.
+			log.Printf("[WS] Dropping client %s (write failed: %v)", client.userId, err)
+			hub.detach(client)
+			client.close()
+		}
 	}
 }
+
+// close shuts the socket down once, whoever gets there first.
+func (client *wsClient) close() {
+	client.writeMu.Lock()
+	defer client.writeMu.Unlock()
+	if client.conn != nil {
+		_ = client.conn.Close()
+		client.conn = nil
+	}
+}
+
+// How long a single write may take before the connection is considered dead. Without it a
+// client that stopped reading (a phone in a pocket, a half-open TCP connection) blocks the
+// writer — and with it every broadcast to the game, because the write mutex is held.
+const writeTimeout = 10 * time.Second
 
 func (client *wsClient) send(message wsServerMessage) error {
 	client.writeMu.Lock()
 	defer client.writeMu.Unlock()
 
+	if client.conn == nil {
+		return errClientClosed
+	}
+	_ = client.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 	return client.conn.WriteJSON(message)
 }
+
+var errClientClosed = errors.New("websocket client is closed")
 
 func sendWsError(client *wsClient, code int, message string) {
 	_ = client.send(wsServerMessage{
@@ -481,15 +508,17 @@ func (s *Server) subscribeToGame(client *wsClient, gameId string) {
 
 func (s *Server) WsCtl(c *gin.Context) {
 	ticketCode := strings.TrimSpace(c.Query("ticket"))
+	// `ValidateWsTicket` returns a NIL ticket when the code is unknown, so the validity check
+	// has to come first: dereferencing `ticket.UserId` before it panicked the handler, and a
+	// panicking handler closes the connection, which the browser can only report as a failed
+	// websocket — i.e. every expired ticket looked like a mysterious network problem.
 	ticket, valid := s.DB.ValidateWsTicket(ticketCode)
-
-	userId := ticket.UserId
-
-	if !valid {
+	if !valid || ticket == nil {
 		log.Println("Invalid ticket")
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
 		return
 	}
+	userId := ticket.UserId
 
 	upgrader := websocket.Upgrader{
 		ReadBufferSize:  2048,
@@ -513,14 +542,17 @@ func (s *Server) WsCtl(c *gin.Context) {
 	defer func() {
 		log.Printf("[WS] Client %s disconnected from game %s", userId, client.gameId)
 		hub.detach(client)
-		_ = conn.Close()
+		client.close()
 	}()
 
 	log.Printf("[WS] Client %s connected", userId)
-	conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	// The client pings every 20 s and the server pings every 30 s, so a healthy connection
+	// always reads something well inside this window; a silent one (phone asleep, network
+	// gone) is reaped instead of lingering.
+	const readTimeout = 90 * time.Second
+	conn.SetReadDeadline(time.Now().Add(readTimeout))
 	conn.SetPongHandler(func(string) error {
-		// log.Printf("[WS] Pong received from %s, resetting deadline", userId)
-		conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		conn.SetReadDeadline(time.Now().Add(readTimeout))
 		return nil
 	})
 
@@ -565,9 +597,17 @@ func (s *Server) WsCtl(c *gin.Context) {
 		}
 
 		// log.Printf("[WS] Message from %s: type=%s", userId, message.Type)
-		conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		conn.SetReadDeadline(time.Now().Add(readTimeout))
 
 		switch message.Type {
+		case "ping":
+			// Client heartbeat. The reply is what lets the browser tell "the connection is
+			// alive" from "the socket object still says OPEN but nothing is flowing", which is
+			// the usual state after a phone sleeps or changes network.
+			if err := client.send(wsServerMessage{Type: "pong"}); err != nil {
+				log.Printf("[WS] Pong write failed for %s: %v", userId, err)
+				return
+			}
 		case "game.subscribe":
 			var payload wsSubscribePayload
 			if err := json.Unmarshal(message.Payload, &payload); err != nil {
